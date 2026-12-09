@@ -20,14 +20,23 @@ import calibrate_pywake_t2 as c
 from openfast_absolute_3d_turbine import build_absolute_openfast_3d_turbine
 
 
+class WindSpeedOutsideTable(ValueError):
+    """The candidate's effective speed exceeds the turbine table domain."""
+
+
 def replay(inputs, wake, ti):
     x, y, wd, ws, tipct, yaw, pitch = inputs
     model = c.build_wfm(spec, c.UniformSite(p_wd=[1.0], ti=tipct / 100), wake, *ti)
     guess = np.full(len(x), ws)
     for _ in range(spec.tilt_iterations):
         tilt = c.compute_tilt(composite, guess, pitch, spec.tilt_mode, spec.fixed_tilt_deg)
-        sim = model(x, y, wd=[wd], ws=[ws], yaw=yaw[:, None, None],
-                    tilt=tilt[:, None, None], pitch_offset_deg=pitch[:, None, None])
+        try:
+            sim = model(x, y, wd=[wd], ws=[ws], yaw=yaw[:, None, None],
+                        tilt=tilt[:, None, None], pitch_offset_deg=pitch[:, None, None])
+        except ValueError as exc:
+            if str(exc).startswith("Input, ws, with value, ") and " outside range " in str(exc):
+                raise WindSpeedOutsideTable(str(exc)) from exc
+            raise
         u = sim.WS_eff.values.ravel()
         guess = np.clip(u, composite.ws_grid[0], composite.ws_grid[-1])
     result = np.column_stack((u, sim.TI_eff.values.ravel()*100, sim.Power.values.ravel()/1000))
@@ -59,7 +68,10 @@ def evaluate(inputs, actual, wake, ti):
 
 def objective(theta):
     w, t = (wake, theta) if stage == "ti" else (theta, ti)
-    loss = evaluate(search_inputs, search_actual, w, t)[0]
+    try:
+        loss = evaluate(search_inputs, search_actual, w, t)[0]
+    except WindSpeedOutsideTable:
+        return float("inf")
     return loss[2:].mean() if stage == "ti" else loss[:2].mean()
 
 
@@ -117,6 +129,8 @@ if __name__ == "__main__":
         start = ti if stage=="ti" else wake
         bounds = [(.1,6.),(-2.,-.05)] if stage=="ti" else [(.015,.12),(.15,.60),(0.,1.5)]
         baseline = objective(start)
+        if not np.isfinite(baseline):
+            raise ValueError(f"{stage} starting parameters have no finite objective")
         print(stage, "incumbent objective", baseline, flush=True)
         with mp.get_context("fork").Pool(int(os.environ.get("NSLOTS","1"))) as pool:
             result = differential_evolution(objective,bounds,x0=start,workers=pool.map,
@@ -129,7 +143,13 @@ if __name__ == "__main__":
                 wake = result.x
     audits = []
     for label, (w,t) in [("incumbent",initial),("candidate",(wake,ti))]:
-        loss, pp, fp, total = evaluate(list(pair_inputs(pair)),pair[cols].to_numpy(),w,t)
+        try:
+            loss, pp, fp, total = evaluate(list(pair_inputs(pair)),pair[cols].to_numpy(),w,t)
+        except WindSpeedOutsideTable as exc:
+            if label == "incumbent":
+                raise
+            audits.append(dict(model=label, rejected=str(exc)))
+            continue
         audits.append(dict(model=label,pair_speed=loss[0],farm_speed=loss[1],pair_ti=loss[2],
                            farm_ti=loss[3],full_score=loss.mean(),wake_parameters=w.tolist(),
                            crespo_c=[t[0],cfg["crespo_c"][1],cfg["crespo_c"][2],t[1]]))
@@ -150,7 +170,7 @@ if __name__ == "__main__":
             ax.set(xlabel="FAST.Farm "+unit,ylabel="PyWake "+unit)
         fig.savefig(args.output/f"{label}_greedy_parity.png",dpi=180)
         plt.close(fig)
-    selected = min(audits,key=lambda audit:audit["full_score"])
+    selected = min((audit for audit in audits if "full_score" in audit), key=lambda audit:audit["full_score"])
     (args.output/"joint_result.json").write_text(json.dumps(dict(audits=audits,
         selected=selected,source_restart=str(args.restart.resolve())),indent=2))
     print("Joint audit complete", selected, flush=True)
