@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run from any directory after placing pairs.csv and greedy.csv in ../load_inputs.
+# Run from any directory using the versioned comparison inputs.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(dirname "$here")
-inputs=${LOAD_INPUTS:-"$repo/../load_inputs"}
+inputs=${LOAD_INPUTS:-"$here/load_inputs"}
 run=${JOINT_RUN:-"$repo/../results/joint_pywake_20261209_175459"}
 python_bin=${PYTHON:-/global-scratch/bulk_pool/mebrahimi/conda-envs/pywake-hgb180/bin/python}
 workers=${NSLOTS:-4}

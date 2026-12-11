@@ -30,7 +30,7 @@ print(turbines[["turbine", "ws_eff_mps", "ti_eff_pct", "power_MW"]])
 
 ## Compare Mild Greedy load corrections
 
-Run `bash chapter4/run_mild_comparison.sh` from the cluster checkout. The command checks all 11 reference turbines against job 674612, fits on the two-turbine CSV, and writes a timestamp-independent, unique result directory. Set `PAIRS` if the training file is named `GPR_FASTFarm_final.csv` rather than the default `../load_inputs/pairs.csv`. The external input defaults to `../load_inputs/greedy.csv`. Set `GREEDY` to override it. The launcher accepts the archived 92-row campaign and scores its 46 Mild rows. Environment overrides for the interpreter, run directory, output parent and workers are `PYTHON`, `JOINT_RUN`, `LOAD_OUTPUT` and `NSLOTS` (default 4 workers).
+Run `bash chapter4/run_mild_comparison.sh` from the cluster checkout. The command checks all 11 reference turbines against job 674612, fits on the two-turbine CSV, and writes a timestamp-independent, unique result directory. The comparison reads the versioned training and assessment tables from `chapter4/load_inputs/pairs.csv` and `chapter4/load_inputs/greedy.csv`. Use `LOAD_INPUTS` to select another directory, or `PAIRS` and `GREEDY` to override individual files. The launcher accepts the archived 92-row campaign and scores its 46 Mild rows. Environment overrides for the interpreter, run directory, output parent and workers are `PYTHON`, `JOINT_RUN`, `LOAD_OUTPUT` and `NSLOTS` (default 4 workers).
 
 | Output stage | Calculation |
 | --- | --- |
