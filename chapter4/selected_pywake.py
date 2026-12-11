@@ -21,7 +21,10 @@ CRESPO = (3.875636525119591, 0.8325, 0.0325, -1.3364646022463642)
 class SelectedPyWake:
     def __init__(self, repo=ROOT, run=DEFAULT_RUN):
         bundle = Path(repo) / "deployment/CURRENT/pywake"
-        self.selected = json.loads((Path(run) / "joint_result.json").read_text())["selected"]
+        if run is None:
+            self.selected = dict(model="candidate", wake_parameters=WAKE, crespo_c=CRESPO)
+        else:
+            self.selected = json.loads((Path(run) / "joint_result.json").read_text())["selected"]
         self.wake = self.selected["wake_parameters"]
         self.crespo = self.selected["crespo_c"]
         if (
