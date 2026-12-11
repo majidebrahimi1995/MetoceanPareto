@@ -28,6 +28,38 @@ print(turbines[["turbine", "ws_eff_mps", "ti_eff_pct", "power_MW"]])
 
 `simulate(x, y, ws=..., ti_percent=..., flow_to=..., yaw=..., pitch=...)` accepts a custom layout. Controls are signed offsets in degrees and ordered by turbine. Flow-to is CCW from layout +x. PyWake wind-from is (270 − flow-to) modulo 360. Neither call calculates a flow map. The original CLI still writes its contour unless `--no-plot` is given.
 
+## Compare Mild Greedy load corrections
+
+Run `bash chapter4/run_mild_comparison.sh` from the cluster checkout. The command checks all 11 reference turbines against job 674612, fits on the two-turbine CSV, and writes a timestamp-independent, unique result directory. Set `PAIRS` if the training file is named `GPR_FASTFarm_final.csv` rather than the default `../load_inputs/pairs.csv`. The external input defaults to `../load_inputs/greedy.csv`. Set `GREEDY` to override it. The launcher accepts the archived 92-row campaign and scores its 46 Mild rows. Environment overrides for the interpreter, run directory, output parent and workers are `PYTHON`, `JOINT_RUN`, `LOAD_OUTPUT` and `NSLOTS` (default 4 workers).
+
+| Output stage | Calculation |
+| --- | --- |
+| base | Frozen four-channel load surrogate at the Mild anchor using selected PyWake inflow |
+| pair | Base times the wake correction learned on T2, with channel strength selected on pair data |
+| upstream | Base times the upstream calibration learned on Mild, neutral T1 |
+| upstream_pair | Pair prediction times the same upstream calibration |
+
+At each nominal speed (6, 7, 8, 9 m/s) the upstream calibration averages log(observed T1 DEL / base T1 DEL). T1 features use measured effective speed and TI, bounded as in the base replay, zero yaw and pitch, and fixed physical load heading zero. The lookup interpolates these log ratios linearly in ambient speed. The wake model separately learns a residual centered on weak-wake T2 observations. The combined variant tests applying both factors. Fitting and spacing-fold tuning use pair records only. The 400 five-turbine records do not enter this workflow. The large-farm DELs are held out for scoring. Their aerodynamic observations previously contributed to wake calibration.
+
+In the external CSV, `WD_deg` means flow-to, counterclockwise from layout +x. Add `load_wd_deg` in the platform reference frame if independently known. Otherwise the replay assumes the load heading equals the flow-to heading. Both angles and the source of the load heading are exported. Confirm this assumption before interpreting directional errors or transferring a five-turbine heading. The workflow fits no correction against physical direction.
+
+Inspect `fit/upstream_speed_factors.csv` for dimensionless multipliers. In `greedy/`, `scores.csv` reports pooled and per-layout errors at turbine and farm-mean levels, `case_scores.csv` breaks those down by condition, and `greedy_predictions.csv` contains paired predictions and signed percentage error (positive means overprediction). All scores are descriptive. To evaluate an updated external file using a saved fit, rerun only `score-greedy --compare-mild` with that fit's `--model`, the same `--run`, the updated `--greedy` and a new `--out` directory.
+
+## Assess only the wake correction on the two larger farms
+
+From the repository root, set `PYTHON` to the PyWake interpreter and `JOINT_RUN` to the selected job 674612 directory. Set `PAIRS` to `GPR_FASTFarm_final.csv` (or its `pairs.csv` copy), `GREEDY` to the 92-row load and geometry CSV, and `OUT` to a new results directory.
+
+```bash
+"$PYTHON" -I chapter4/check_selected.py --run "$JOINT_RUN" &&
+"$PYTHON" -I chapter4/run_load_assessment.py fit-pairs \
+  --run "$JOINT_RUN" --pairs "$PAIRS" --workers 4 --out "$OUT/fit" &&
+"$PYTHON" -I chapter4/run_load_assessment.py score-greedy --pair-only \
+  --run "$JOINT_RUN" --model "$OUT/fit/load_models.joblib" \
+  --greedy "$GREEDY" --out "$OUT/greedy"
+```
+
+The pair campaign has fixed physical load heading and flow-to of zero. The receiver position varies. Signed along-wind and crosswind distance encode this displacement. The base uses the four frozen OpenFAST outputs at the reference seas. The pair GPR models the downstream departure from a weak-wake reference. Free-stream correction tends to zero with the modeled deficit. Cases outside the supported geometry use the base prediction. The 400 five-turbine records are unnecessary for this comparison. See `fit/pair_strengths.csv` for the channel weights selected on pair data and `greedy/scores.csv` for the external comparison.
+
 ## Reproduce the load study
 
 Place the four CSVs from the companion input bundle in `../load_inputs` and submit from the repository root:
@@ -72,3 +104,15 @@ case = ProtectedLoadCase(model, correction_file, "Tampen_full", ws=7.14, ti_perc
 turbines, constraints = case.evaluate(yaw_offsets_deg, pitch_offsets_deg, tau=1.025)
 feasible = (constraints <= 0).all()
 ```
+
+### Predict a new Mild Greedy case
+
+Use the fitted correction bundle with the same PyWake calibration. Supply the actual layout flow-to and the independently established platform-relative load heading. For example, to reproduce the assumption in the archived Tampen 1T comparison:
+
+```bash
+"$PYTHON" -I chapter4/predict_mild_greedy.py --model "$OUT/fit/load_models.joblib" \
+  --run "$JOINT_RUN" --farm Tampen_full --ws 7.14 --ti-percent 5.86 \
+  --flow-to 76.2 --load-wd 76.2 --out "$OUT/tampen_mild.csv"
+```
+
+This predictor uses zero yaw and pitch offsets, the Mild anchor (2 m, 8 s), and the calibrated speed range of 6–9 m/s. Predictions require no FAST.Farm labels.

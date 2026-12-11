@@ -19,6 +19,8 @@ from load_correction import (
     baseline,
     select_sources,
     fit_pairs,
+    fit_upstream_speed,
+    apply_upstream_speed,
     apply_pairs,
     fit_farm,
     apply_farm,
@@ -164,6 +166,8 @@ def farm_data(args, external=False):
                 if rows.load_wd_deg.nunique(dropna=False) != 1:
                     raise ValueError("Inconsistent platform-relative heading")
                 heading = rows.load_wd_deg.iloc[0]
+            if not np.isfinite(heading):
+                raise ValueError(f"Missing load heading for {farm}/{case}")
             yaw = pitch = np.zeros(n)
         else:
             e = env[case]
@@ -172,7 +176,11 @@ def farm_data(args, external=False):
             x, y, flow = state["x_m"], state["y_m"], 0.0
             yaw, pitch = commands[key]["yaw"], commands[key]["pitch"]
         tasks.append((args.run, x, y, speed, ti, flow, yaw, pitch, heading, hs, speed))
-        tags.append(rows[KEYS + columns("actual")].reset_index(drop=True))
+        tag = rows[KEYS + columns("actual")].reset_index(drop=True)
+        if external:
+            tag["flow_to_deg"] = flow
+            tag["load_heading_source"] = "load_wd_deg" if "load_wd_deg" in rows else "assumed_flow_to"
+        tags.append(tag)
     return pd.concat(
         [
             pd.concat([keys, result], axis=1)
@@ -182,7 +190,7 @@ def farm_data(args, external=False):
     )
 
 
-def train(args):
+def train_pairs(args):
     p = pair_data(args.pairs, args.run, args.workers)
     from itertools import combinations
 
@@ -223,6 +231,19 @@ def train(args):
     pd.DataFrame([*weights, ["final", *strength]], columns=["held_out_spacing", *CHANNELS]).to_csv(
         args.out / "pair_strengths.csv", index=False
     )
+    held_pairs.to_csv(args.out / "pairs_held_out.csv", index=False)
+    return pair_model, strength, score(held_pairs, STAGES[:2], "spacing_holdout")
+
+
+def train(args):
+    pair_model, strength, pair_scores = train_pairs(args)
+    if args.mode == "fit-pairs":
+        log_factors = fit_upstream_speed(pd.read_csv(args.pairs), assets(args.run)[1])
+        np.exp(log_factors).to_csv(args.out / "upstream_speed_factors.csv")
+        joblib.dump(dict(version=3, pair=pair_model, strength=strength, upstream=log_factors),
+                    args.out / "load_models.joblib")
+        return pair_scores
+
     five = apply_pairs(farm_data(args), pair_model, strength)
     folds = []
     for _, test in five.groupby("MetoceanCase"):
@@ -230,7 +251,7 @@ def train(args):
     held_five = pd.concat(folds)
     scores = pd.concat(
         [
-            score(held_pairs, STAGES[:2], "spacing_holdout"),
+            pair_scores,
             score(held_five, STAGES, "centroid_holdout"),
         ]
     )
@@ -239,7 +260,6 @@ def train(args):
         args.out / "load_models.joblib",
     )
     protection_report(held_five, STAGES, args.out)
-    held_pairs.to_csv(args.out / "pairs_held_out.csv", index=False)
     held_five.to_csv(args.out / "five_held_out.csv", index=False)
     # Percentage-point error of the change in each load relative to the same turbine under Greedy.
     keys = ["Farm", "MetoceanCase", "Turbine"]
@@ -263,10 +283,15 @@ def main():
     fit = sub.add_parser("fit")
     for option in ("pairs", "five", "setpoints"):
         fit.add_argument("--" + option, type=Path, required=True)
+    pair_fit = sub.add_parser("fit-pairs")
+    pair_fit.add_argument("--pairs", type=Path, required=True)
     test = sub.add_parser("score-greedy")
+    options = test.add_mutually_exclusive_group()
+    options.add_argument("--compare-mild", action="store_true", help="Compare four corrections on Mild Greedy rows")
+    options.add_argument("--pair-only", action="store_true", help="Compare base and wake correction only")
     test.add_argument("--model", type=Path, required=True)
     test.add_argument("--greedy", type=Path, required=True)
-    for cmd in (fit, test):
+    for cmd in (fit, pair_fit, test):
         cmd.add_argument("--run", type=Path, default=DEFAULT_RUN)
         cmd.add_argument("--workers", type=int, default=1)
         cmd.add_argument("--out", type=Path, required=True)
@@ -274,18 +299,35 @@ def main():
     if args.workers < 1:
         parser.error("--workers must be positive")
     args.out.mkdir(parents=True, exist_ok=False)
-    if args.mode == "fit":
+    if args.mode in ("fit", "fit-pairs"):
         scores = train(args)
     else:
         model = joblib.load(args.model)
-        scored = apply_farm(
-            apply_pairs(farm_data(args, external=True), model["pair"], model["strength"]),
-            model["farm"],
-        )
+        if args.compare_mild and "upstream" not in model:
+            parser.error("--compare-mild needs a model created with the current fit-pairs command")
+        if not (args.pair_only or args.compare_mild) and "farm" not in model:
+            parser.error("Use --pair-only to assess a model fitted with fit-pairs")
+        stages = STAGES[:2] if args.pair_only else STAGES
+        scored = apply_pairs(farm_data(args, external=True), model["pair"], model["strength"])
+        if args.compare_mild:
+            stages = ["base", "pair", "upstream", "upstream_pair"]
+            scored = apply_upstream_speed(scored.loc[scored.hs.eq(2)].copy(), model["upstream"])
+            case_scores = [
+                score(block, stages, case).query("subset != 'pooled'")
+                for case, block in scored.groupby("MetoceanCase")
+            ]
+            pd.concat(case_scores).rename(columns={"dataset": "case"}).to_csv(
+                args.out / "case_scores.csv", index=False
+            )
+            for stage in stages:
+                truth = scored[columns("actual")].to_numpy()
+                scored[columns(stage + "_error_pct")] = 100 * (scored[columns(stage)].to_numpy() / truth - 1)
+        elif not args.pair_only:
+            scored = apply_farm(scored, model["farm"])
         scored.to_csv(args.out / "greedy_predictions.csv", index=False)
-        scores = score(scored, STAGES, "external_loads")
+        scores = score(scored, stages, "external_loads")
         averaged = scored.groupby(KEYS[:3])[
-            sum((columns(s) for s in ["actual", *STAGES]), [])
+            sum((columns(s) for s in ["actual", *stages]), [])
         ].mean()
         averaged.to_csv(args.out / "greedy_farm_condition_means.csv")
     scores.to_csv(args.out / "scores.csv", index=False)

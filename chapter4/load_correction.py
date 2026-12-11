@@ -47,6 +47,45 @@ def baseline(frame, pack):
     return frame
 
 
+def fit_upstream_speed(pairs, pack):
+    """Mean T1 log-ratio at each nominal speed in Mild Greedy pair cases."""
+    rows = pairs.loc[
+        pairs.WaveCase.eq("Mild") & pairs.Yaw_T1.eq(0) & pairs.Pitch_T1.eq(0)
+        & pairs.Yaw_T2.eq(0) & pairs.Pitch_T2.eq(0)
+    ]
+    if set(rows.WS) != {6, 7, 8, 9} or not rows.SeedCount.eq(6).all():
+        raise ValueError("Expected Mild, neutral, six-seed upstream data at 6, 7, 8 and 9 m/s")
+    # All pair cases have the same physical heading. Rotation moves the receiver.
+    frame = pd.DataFrame({
+        "ws_eff_mps": rows.T1_Mean_RotorEffectiveSpeed_mps,
+        "ti_eff_pct": rows.T1_TI_RotorEffective_pct,
+        "load_wd": 0.0, "yaw_deg": 0.0, "pitch_offset_deg": 0.0, "hs": 2.0,
+    })
+    base = baseline(frame, pack)[columns("base")].to_numpy()
+    truth = rows[["T1_" + ch for ch in CHANNELS]].to_numpy()
+    if not (np.isfinite(truth).all() and (truth > 0).all() and np.isfinite(base).all()):
+        raise ValueError("Invalid upstream DEL or baseline")
+    ratios = pd.DataFrame(np.log(truth / base), columns=CHANNELS)
+    ratios["ambient_ws"] = rows.WS.to_numpy()
+    return ratios.groupby("ambient_ws").mean().sort_index()
+
+
+def apply_upstream_speed(frame, log_factors):
+    """Apply the saved T1 calibration to Mild Greedy turbine predictions."""
+    if not frame.hs.eq(2).all() or not (frame[["yaw_deg", "pitch_offset_deg"]] == 0).all().all():
+        raise ValueError("Upstream-speed comparison requires Mild sea and Greedy controls")
+    speeds = frame.ambient_ws.to_numpy()
+    grid = log_factors.index.to_numpy()
+    if not (np.isfinite(speeds).all() and speeds.min() >= grid.min() and speeds.max() <= grid.max()):
+        raise ValueError("Ambient speed outside the upstream calibration range")
+    factors = np.column_stack([
+        np.exp(np.interp(speeds, grid, log_factors[ch])) for ch in CHANNELS
+    ])
+    frame[columns("upstream")] = frame[columns("base")].to_numpy() * factors
+    frame[columns("upstream_pair")] = frame[columns("pair")].to_numpy() * factors
+    return frame
+
+
 def select_sources(frame, flow_to):
     """Apply a pair residual only to an isolated, supported source/receiver geometry."""
     angle = np.deg2rad(flow_to)
