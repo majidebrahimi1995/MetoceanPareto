@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 repo = Path(__file__).resolve().parents[1]
 base = repo.parent
@@ -23,23 +22,18 @@ parser.add_argument("--pitch", action="append", default=[], metavar="TURBINE=DEG
 parser.add_argument("--repo", type=Path, default=repo)
 parser.add_argument("--run", type=Path, default=base / "results/joint_pywake_20261209_175459")
 parser.add_argument("--out", type=Path)
+parser.add_argument("--no-plot", action="store_true")
 args = parser.parse_args()
 sys.path.insert(0, str(args.repo.resolve() / "chapter4"))
-import joint_pywake as j
-from py_wake.flow_map import HorizontalGrid
-from matplotlib import pyplot as plt
+from selected_pywake import SelectedPyWake
 
-selected_run = json.loads((args.run / "joint_result.json").read_text())
-selected = selected_run["selected"]
-layout = farms[args.farm]
-x = np.asarray(layout["x_m"], dtype=float)
-y = np.asarray(layout["y_m"], dtype=float)
-if x.ndim != 1 or x.shape != y.shape or not x.size or not np.isfinite([x, y]).all():
-    parser.error(f"Invalid coordinate arrays for {args.farm}")
-ids = np.arange(1, x.size + 1)
+engine = SelectedPyWake(args.repo.resolve(), args.run)
+layout = engine.farms[args.farm]
+ids = np.arange(1, len(layout["x_m"])+1)
 flow_to = layout["flow_to_deg"] if args.flow_to is None else args.flow_to
-wd = 270 - flow_to if args.wind_from is None else args.wind_from
-wd %= 360
+if args.wind_from is not None:
+    flow_to = (270. - args.wind_from) % 360.
+wd = (270. - flow_to) % 360.
 
 def offsets(entries):
     values = np.zeros(len(ids))
@@ -51,36 +45,20 @@ def offsets(entries):
     return values
 
 yaw, pitch = offsets(args.yaw), offsets(args.pitch)
-bundle = args.repo.resolve() / "deployment/CURRENT/pywake"
-table = str(bundle / "pitch_ct_tilt_map.csv")
-turbine, _ = j.build_absolute_openfast_3d_turbine(
-    bundle / "openfast_absolute_3d_pywake_table_TI6_PROJECTED_CT_BOUNDED.csv",
-    diameter_m=240., hub_height_m=150.)
-c = j.c
-old = c.build_pitch_table_model_cached(table, 240., 150., 1.225)
-composite = c.PitchTableModel(turbine=turbine, table=old.table, ws_grid=old.ws_grid,
-    pitch_grid=old.pitch_grid, platform_pitch_table=old.platform_pitch_table)
-c.build_pitch_table_model_cached = lambda *args: composite
-spec = c.CandidateSpec(model="zong", rotor_model="gaussian_overlap", yaw_sign=1,
-    tilt_mode="six_plus_csv", fixed_tilt_deg=6., tilt_iterations=2, diameter=240.,
-    hub_height=150., rho=1.225, pitch_table=table)
-model = c.build_wfm(spec, c.UniformSite(p_wd=[1.], ti=args.ti_percent/100),
-    selected["wake_parameters"], selected["crespo_c"][0], selected["crespo_c"][3])
-guess = np.full(len(ids), args.ws)
-for _ in range(spec.tilt_iterations):
-    tilt = c.compute_tilt(composite, guess, pitch, spec.tilt_mode, spec.fixed_tilt_deg)
-    sim = model(x, y, wd=[wd], ws=[args.ws], yaw=yaw[:, None, None],
-                tilt=tilt[:, None, None], pitch_offset_deg=pitch[:, None, None])
-    u = sim.WS_eff.values.ravel()
-    guess = np.clip(u, old.ws_grid[0], old.ws_grid[-1])
+frame, sim = engine.farm(args.farm, ws=args.ws, ti_percent=args.ti_percent, flow_to=flow_to,
+                         yaw=yaw, pitch=pitch, return_sim=True)
+x, y = frame.x_m.to_numpy(), frame.y_m.to_numpy()
 out = args.out or base / "results" / f"{args.farm}_{datetime.now():%Y%m%d_%H%M%S_%f}"
 out.mkdir(parents=True, exist_ok=True)
-frame = pd.DataFrame(dict(turbine=ids, x_m=x, y_m=y, yaw_deg=yaw, pitch_offset_deg=pitch,
-    tilt_deg=tilt, ws_eff_mps=u, ti_eff_pct=100*sim.TI_eff.values.ravel(),
-    power_MW=sim.Power.values.ravel()/1e6))
 frame.to_csv(out / "turbines.csv", index=False)
 print(frame.round(3).to_string(index=False))
-print(f"Farm power {frame.power_MW.sum():.3f} MW | wind-from {wd:.2f} deg | model {selected['model']}")
+print(f"Farm power {frame.power_MW.sum():.3f} MW | wind-from {wd:.2f} deg | model {engine.selected['model']}")
+if args.no_plot:
+    print(out.resolve())
+    sys.exit(0)
+from py_wake.flow_map import HorizontalGrid
+from matplotlib import pyplot as plt
+
 gx = np.linspace(x.min()-1200, x.max()+1200, 221)
 gy = np.linspace(y.min()-1200, y.max()+1200, 221)
 flow = sim.flow_map(HorizontalGrid(x=gx, y=gy, h=150.))

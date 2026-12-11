@@ -1,0 +1,24 @@
+#!/bin/bash
+#$ -S /bin/bash
+#$ -cwd
+#$ -j y
+#$ -N joint_DEL
+#$ -q meccsys1.q@node-m-12.local
+#$ -pe smp 16
+set -euo pipefail
+
+repo=$(pwd)
+input_dir=${LOAD_INPUTS:-"$repo/../load_inputs"}
+run=${JOINT_RUN:-"$repo/../results/joint_pywake_20261209_175459"}
+python_bin=${PYTHON:-/global-scratch/bulk_pool/mebrahimi/conda-envs/pywake-hgb180/bin/python}
+output_root=${LOAD_OUTPUT:-"$repo/../results"}
+mkdir -p "$output_root"
+out=$(mktemp -d "$output_root/load_assessment_${JOB_ID:-local}_XXXXXXXX")
+echo "Writing assessment to $out"
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+"$python_bin" -I chapter4/check_selected.py --run "$run"
+"$python_bin" -I chapter4/run_load_assessment.py fit --run "$run" --workers "${NSLOTS:-1}" \
+  --pairs "$input_dir/pairs.csv" --five "$input_dir/five.csv" --setpoints "$input_dir/setpoints.csv" --out "$out/fit"
+"$python_bin" -I chapter4/run_load_assessment.py score-greedy --run "$run" --workers "${NSLOTS:-1}" \
+  --model "$out/fit/load_models.joblib" --greedy "$input_dir/greedy.csv" --out "$out/greedy"
+echo "Completed: $out/fit/scores.csv and $out/greedy/scores.csv"

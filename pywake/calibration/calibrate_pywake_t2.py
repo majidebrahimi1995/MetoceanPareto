@@ -753,6 +753,7 @@ def build_wfm(
     wake_params: Sequence[float],
     crespo_c0: float,
     crespo_c3: float,
+    *, turbine=None,
 ) -> Any:
     rotor_avg = make_rotor_average(spec.rotor_model)
     deflection = ScaledJimenezWakeDeflection(deflection_scale=float(wake_params[2]))
@@ -766,13 +767,15 @@ def build_wfm(
         common["superpositionModel"] = LinearSum()
 
     model = spec.model.lower()
+    if turbine is None:
+        turbine = build_pitch_table_model_cached(
+            spec.pitch_table, spec.diameter, spec.hub_height, spec.rho
+        ).turbine
     if model == "bastankhah":
         k, ceps, _ = map(float, wake_params)
         return Bastankhah_PorteAgel_2014(
             site,
-            build_pitch_table_model_cached(
-                spec.pitch_table, spec.diameter, spec.hub_height, spec.rho
-            ).turbine,
+            turbine,
             k=k,
             ceps=ceps,
             **common,
@@ -783,9 +786,7 @@ def build_wfm(
         k_eff, eps_coeff, _ = map(float, wake_params)
         return Zong_PorteAgel_2020(
             site,
-            build_pitch_table_model_cached(
-                spec.pitch_table, spec.diameter, spec.hub_height, spec.rho
-            ).turbine,
+            turbine,
             a=[0.0, k_eff],
             eps_coeff=eps_coeff,
             **common,
