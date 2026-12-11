@@ -50,7 +50,7 @@ class FarmPower:
         return power
 
 
-def search(farm, initial, joint):
+def search(farm, initial, joint, seeds):
     n = farm.n
     bounds = [(-20., 20.)] * n + ([(0., 3.)] * n if joint else [])
     dimensions = len(bounds)
@@ -63,7 +63,7 @@ def search(farm, initial, joint):
 
     best = initial[:dimensions].copy()
     best_power = -objective(best).item()
-    for seed in (1103, 2207):
+    for seed in seeds:
         result = differential_evolution(objective, bounds, seed=seed, x0=best,
                                         vectorized=True, updating="deferred", popsize=5,
                                         maxiter=60, tol=1e-7, polish=False)
@@ -119,7 +119,7 @@ def search(farm, initial, joint):
     return command, frame
 
 
-def solve(row):
+def solve(row, seeds):
     from types import SimpleNamespace
     case = SimpleNamespace(**row)
     farm = FarmPower(SelectedPyWake(run=None), case)
@@ -135,7 +135,7 @@ def solve(row):
     frames = [greedy]
     command = zero
     for joint in (False, True):
-        command, frame = search(farm, command, joint)
+        command, frame = search(farm, command, joint, seeds)
         frames.append(frame)
     rows, turbines = [], []
     for mode, frame in zip(("greedy", "yaw_only", "yaw_pitch"), frames):
@@ -150,13 +150,26 @@ def solve(row):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--extra-restart", action="store_true",
+                        help="Run a second search per case using seeds 3301 and 4409")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     cases = pd.read_csv(HERE / "cases.csv").to_dict("records")
+    seeds = [(1103, 2207)]
+    if args.extra_restart:
+        seeds.append((3301, 4409))
+    jobs = [(case, pair) for pair in seeds for case in cases]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        results = list(pool.map(solve, cases))
+        results = list(pool.map(solve, *zip(*jobs)))
+    summary = pd.DataFrame([row for rows, _ in results for row in rows])
+    summary["restart"] = [i // len(cases) + 1 for i in range(len(jobs)) for _ in range(3)]
+    frames = [frame.assign(restart=row_id // len(cases) + 1)
+              for row_id, (_, tables) in enumerate(results) for frame in tables]
+    turbines = pd.concat(frames)
+    keys = ["farm", "case", "mode"]
+    winners = summary.loc[summary.groupby(keys, sort=False).power_MW.idxmax()]
     args.out.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([row for rows, _ in results for row in rows]).to_csv(
-        args.out / "summary.csv", index=False)
-    pd.concat([frame for _, frames in results for frame in frames]).to_csv(
-        args.out / "turbines.csv", index=False)
+    summary.to_csv(args.out / "restarts.csv", index=False)
+    winners.to_csv(args.out / "summary.csv", index=False)
+    turbines.merge(winners[keys + ["restart"]], on=keys + ["restart"],
+                   validate="many_to_one").to_csv(args.out / "turbines.csv", index=False)

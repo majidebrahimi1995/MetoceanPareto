@@ -25,3 +25,30 @@ Each mode uses two seeded differential-evolution searches (1103 and 2207, up to 
 
 - results/summary.csv contains case inputs, both direction conventions, farm rotor power and gain versus same-case Greedy.
 - results/turbines.csv contains full-precision commands in degrees, turbine IDs, coordinates, tilt, rotor-effective wind speed, TI and power. Select rows by farm, case and mode and sort by turbine before exporting commands. A controller expecting pitch in radians requires conversion.
+
+## Cluster run with contours
+
+On the cluster, update the existing checkout and submit from the repository root:
+
+```bash
+cd /global-scratch/bulk_pool/mebrahimi/zero_model/Main_model/chapter4/MetoceanPareto
+git switch chapter4/pywake-fast-calibration
+git pull --ff-only origin chapter4/pywake-fast-calibration
+job=$(qsub -terse chapter4/pmax/run.sge)
+echo "$job"
+qstat -u "$USER"
+```
+
+The SGE job requests 16 SMP slots on meccsys1.q@node-m-9.local and uses the existing pywake-hgb180 Python environment. It runs two independent starts per case in parallel. Each performs yaw-only followed by joint yaw–pitch using a pair of DE seeds. The second pair is 3301 and 4409. The highest absolute MW across starts is retained for each mode.
+
+```bash
+out="../results/pmax_${job}"
+cat "$out/summary.csv"
+ls "$out/contours"
+```
+
+restarts.csv records both runs. The eight PNGs each compare Greedy, yaw-only and joint commands at hub height with shared color limits across modes. To plot a previous run without repeating optimization, pass its output directory to contours.py:
+
+```bash
+/global-scratch/bulk_pool/mebrahimi/conda-envs/pywake-hgb180/bin/python chapter4/pmax/contours.py --results chapter4/pmax/results --workers 1
+```

@@ -1,0 +1,16 @@
+#!/bin/bash
+#$ -S /bin/bash
+#$ -cwd
+#$ -j y
+#$ -N pmax8
+#$ -q meccsys1.q@node-m-9.local
+#$ -pe smp 16
+set -euo pipefail
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python_bin=${PYTHON:-/global-scratch/bulk_pool/mebrahimi/conda-envs/pywake-hgb180/bin/python}
+out="../results/pmax_${JOB_ID:?submit with qsub}"
+mkdir -p "$out"
+echo "Writing to $(realpath "$out")"
+"$python_bin" chapter4/pmax/optimize.py --workers "${NSLOTS:-16}" --extra-restart --out "$out"
+"$python_bin" chapter4/pmax/contours.py --workers 8 --results "$out"
+echo "Completed $(realpath "$out")"
